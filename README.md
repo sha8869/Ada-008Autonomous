@@ -28,7 +28,7 @@ It supports **100% local private execution** via Ollama (`qwen3:8b`, `qwen2.5-co
 
 The core architecture separates the user interface (`ui.py` / WebSocket), LangChain agent orchestration (`real.py` / `main.py`), LLM inference, persistent vector memory (`mem.py`), and the sandboxed `PlayGround` filesystem (`tool.py`).
 
-![ADA008 System Architecture](assets/01_system_architecture.png)
+![ADA008 System Architecture](01_system_architecture.png)
 
 ---
 
@@ -36,7 +36,7 @@ The core architecture separates the user interface (`ui.py` / WebSocket), LangCh
 
 Each prompt flows from `ui.py` into `real.py`, retrieves the top-3 relevant facts from ChromaDB (`mem.py`), enters the autonomous tool-calling loop with `tool.py`, renders Markdown/Mermaid output, and persists newly extracted facts back into memory.
 
-![ADA008 Execution Workflow](assets/02_execution_workflow.png)
+![ADA008 Execution Workflow](02_execution_workflow.png)
 
 ---
 
@@ -44,7 +44,7 @@ Each prompt flows from `ui.py` into `real.py`, retrieves the top-3 relevant fact
 
 ADA008 protects the host machine with two independent security layers: boundary validation inside `secure_path()` and a mandatory human confirmation step in `ui.py` before `os.remove()` can execute.
 
-![ADA008 Sandbox Security and HITL Deletion](assets/03_sandbox_security_hitl_workflow.png)
+![ADA008 Sandbox Security and HITL Deletion](03_sandbox_security_hitl_workflow.png)
 
 ---
 
@@ -52,7 +52,7 @@ ADA008 protects the host machine with two independent security layers: boundary 
 
 Rather than storing raw chat transcripts, `mem.py` runs a deterministic JSON extractor to discard routine tool confirmations and embed only durable facts into per-session ChromaDB collections.
 
-![ADA008 Persistent Memory Pipeline](assets/04_memory_pipeline_workflow.png)
+![ADA008 Persistent Memory Pipeline](04_memory_pipeline_workflow.png)
 
 ---
 
@@ -66,7 +66,7 @@ Rather than storing raw chat transcripts, `mem.py` runs a deterministic JSON ext
 | `tool.py` | Sandboxed filesystem tools | `PLAYGROUND_DIR`, `secure_path()` boundary guard, 5 LangChain `@tool` functions |
 | `mem.py` | Vector memory engine | ChromaDB (`./chroma_memory_db`), `all-MiniLM-L6-v2` embeddings, JSON fact extraction (`save_memory`, `load_context`, `get_all_memories`, `delete_memory_by_id`) |
 | `requirements.txt` | Python dependencies | Environment package specification |
-| `assets/` | Architecture diagrams | High-resolution PNG architecture and workflow diagrams |
+| `` | Architecture diagrams | High-resolution PNG architecture and workflow diagrams |
 
 ---
 
