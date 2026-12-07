@@ -2,7 +2,6 @@ import base64
 import html
 import os
 import re
-import threading
 import uuid
 from pathlib import Path
 
@@ -58,6 +57,8 @@ if "pending_delete_path" not in st.session_state:
     st.session_state.pending_delete_path = None
 if "selected_file" not in st.session_state:
     st.session_state.selected_file = None
+if "last_saved_memories" not in st.session_state:
+    st.session_state.last_saved_memories = []
 
 SESSION_ID = st.session_state.session_id
 PLAYGROUND_DIR = get_playground_dir(SESSION_ID)
@@ -129,6 +130,11 @@ def render_markdown_with_mermaid(content: str):
         st.markdown(content)
 
 
+# Show toast if new memory was saved on the previous turn
+if st.session_state.last_saved_memories:
+    st.toast(f"🧠 Saved {len(st.session_state.last_saved_memories)} memory item(s)")
+    st.session_state.last_saved_memories = []
+
 # Top Header
 col_title, col_gear = st.columns([0.85, 0.15])
 with col_title:
@@ -157,43 +163,31 @@ with st.sidebar:
         api_key = st.text_input("Groq API Key", type="password", placeholder="gsk_...")
 
     st.write("### 📁 PlayGround Files")
-    sidebar_files_placeholder = st.empty()
-
-
-def refresh_sidebar_files():
     pg_files = list_playground_files()
-    with sidebar_files_placeholder.container():
-        if not pg_files:
-            st.caption("No files created yet.")
-        else:
-            for idx, fpath in enumerate(pg_files[:25]):
-                rel = str(fpath.relative_to(PLAYGROUND_DIR))
-                if st.button(f"📄 {rel}", key=f"open_file_{idx}", use_container_width=True):
-                    st.session_state.selected_file = rel
-                    st.session_state.active_tab = "FILES"
-                    st.rerun()
+    if not pg_files:
+        st.caption("No files created yet.")
+    else:
+        for idx, fpath in enumerate(pg_files[:25]):
+            rel = str(fpath.relative_to(PLAYGROUND_DIR))
+            if st.button(f"📄 {rel}", key=f"open_file_{idx}", use_container_width=True):
+                st.session_state.selected_file = rel
+                st.session_state.active_tab = "FILES"
+                st.rerun()
 
-
-refresh_sidebar_files()
 st.divider()
 
 if st.session_state.active_tab == "CHAT":
-    for message in st.session_state.messages:
+    for msg_idx, message in enumerate(st.session_state.messages):
         with st.chat_message(message["role"]):
             render_markdown_with_mermaid(message["content"])
-
-    # Always show live PlayGround files right in Chat (auto-expanded when files exist)
-    files_container = st.empty()
-
-    def render_chat_files():
-        cur_files = list_playground_files()
-        with files_container.container():
-            if cur_files:
-                with st.expander(f"📁 PlayGround Files ({len(cur_files)}) — Click to View or Download", expanded=True):
-                    for fpath in cur_files:
-                        render_file_card(fpath)
-
-    render_chat_files()
+            # Show created/modified files ONLY on turns where write_file was actually called
+            created_files = message.get("created_files", [])
+            if created_files:
+                with st.expander(f"📄 View Created/Updated Files ({len(created_files)})", expanded=True):
+                    for rel_path in created_files:
+                        fpath = PLAYGROUND_DIR / rel_path
+                        if fpath.is_file():
+                            render_file_card(fpath)
 
     # Human-in-the-Loop Deletion Intercept
     if st.session_state.pending_delete_path:
@@ -230,6 +224,12 @@ if st.session_state.active_tab == "CHAT":
         with st.chat_message("user"):
             st.markdown(prompt)
 
+        # Snapshot files & timestamps before agent runs so we only attach newly created/edited files
+        before_snapshot = {
+            str(p.relative_to(PLAYGROUND_DIR)): p.stat().st_mtime_ns
+            for p in list_playground_files()
+        }
+
         current_memory = st.session_state.messages.copy()
         st.session_state.messages.append({"role": "user", "content": prompt})
 
@@ -248,16 +248,25 @@ if st.session_state.active_tab == "CHAT":
                 if tools_used:
                     formatted_response += f"\n\n---\n*🛠️ **Tools Used:** {', '.join(tools_used)}*"
 
-                render_markdown_with_mermaid(formatted_response)
+                # Detect ONLY files created or modified on THIS turn
+                after_files = list_playground_files()
+                changed_files = [
+                    str(p.relative_to(PLAYGROUND_DIR))
+                    for p in after_files
+                    if str(p.relative_to(PLAYGROUND_DIR)) not in before_snapshot
+                    or p.stat().st_mtime_ns != before_snapshot[str(p.relative_to(PLAYGROUND_DIR))]
+                ]
 
+                # Save memory synchronously (fast ~0.3s) so MEMORY tab updates immediately
                 if api_key:
-                    threading.Thread(
-                        target=save_memory,
-                        args=(SESSION_ID, prompt, response_text, api_key),
-                        daemon=True,
-                    ).start()
+                    saved = save_memory(SESSION_ID, prompt, response_text, api_key)
+                    st.session_state.last_saved_memories = saved
 
-        st.session_state.messages.append({"role": "assistant", "content": formatted_response})
+        st.session_state.messages.append({
+            "role": "assistant",
+            "content": formatted_response,
+            "created_files": changed_files,
+        })
         st.rerun()
 
 elif st.session_state.active_tab == "FILES":
