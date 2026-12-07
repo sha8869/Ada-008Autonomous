@@ -64,6 +64,7 @@ def ask_agent(user_query: str, chat_history: list, session_id: str, api_key: str
             agent=agent,
             tools=tools,
             verbose=False,
+            max_iterations=8,
             return_intermediate_steps=True,
         )
 
