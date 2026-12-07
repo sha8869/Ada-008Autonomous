@@ -1,16 +1,16 @@
-import io
+import base64
+import html
 import os
 import re
 import threading
 import uuid
-import zipfile
 from pathlib import Path
 
 import streamlit as st
 from streamlit_mermaid import st_mermaid
 
 from real import ask_agent
-from tool import get_playground_dir, secure_path
+from tool import get_playground_dir
 from mem import save_memory, get_all_memories, delete_memory_by_id
 
 st.set_page_config(page_title="AGENT 008", page_icon="⚙️", layout="wide")
@@ -32,10 +32,22 @@ st.markdown("""
     [data-testid="stChatInput"] { background-color: rgba(20, 20, 20, 0.6) !important; border: 1px solid #333 !important; border-radius: 20px !important; max-width: 750px !important; margin: 0 auto !important; backdrop-filter: blur(15px) !important; transition: border-color 0.3s ease, box-shadow 0.3s ease !important; }
     [data-testid="stChatInput"]:focus-within { border-color: #8A2BE2 !important; box-shadow: 0 0 5px rgba(138, 43, 226, 0.4) !important; }
     [data-testid="stChatInput"] textarea { background-color: transparent !important; color: #FFFFFF !important; }
+    .ada-dl-btn {
+        display: inline-block;
+        padding: 6px 14px;
+        margin: 4px 0 12px 0;
+        background: #1A1A2E;
+        color: #FFFFFF !important;
+        border: 1px solid #8A2BE2;
+        border-radius: 8px;
+        text-decoration: none !important;
+        font-size: 13px;
+        font-weight: 600;
+    }
+    .ada-dl-btn:hover { background: #8A2BE2; }
 </style>
 """, unsafe_allow_html=True)
 
-# Per-visitor isolated session state
 if "session_id" not in st.session_state:
     st.session_state.session_id = uuid.uuid4().hex[:12]
 if "active_tab" not in st.session_state:
@@ -44,11 +56,12 @@ if "messages" not in st.session_state:
     st.session_state.messages = []
 if "pending_delete_path" not in st.session_state:
     st.session_state.pending_delete_path = None
+if "selected_file" not in st.session_state:
+    st.session_state.selected_file = None
 
 SESSION_ID = st.session_state.session_id
 PLAYGROUND_DIR = get_playground_dir(SESSION_ID)
 
-# Resolve Groq API Key from Streamlit Secrets -> env -> sidebar input
 default_api_key = ""
 try:
     default_api_key = st.secrets.get("GROQ_API_KEY", "")
@@ -57,53 +70,51 @@ except Exception:
 if not default_api_key:
     default_api_key = os.getenv("GROQ_API_KEY", "")
 
-col_title, col_gear = st.columns([0.85, 0.15])
-with col_title:
-    st.title("AGENT 008")
-with col_gear:
-    if st.button("⚙️ SETTINGS"):
-        st.session_state.active_tab = "MEMORY"
-        st.rerun()
+EXT_TO_LANG = {
+    ".py": "python",
+    ".js": "javascript",
+    ".ts": "typescript",
+    ".json": "json",
+    ".md": "markdown",
+    ".html": "html",
+    ".css": "css",
+    ".sh": "bash",
+    ".yaml": "yaml",
+    ".yml": "yaml",
+    ".sql": "sql",
+    ".txt": "text",
+}
 
-with st.sidebar:
-    st.write("### ⚙️ Navigation")
-    if st.button("💬 CHAT", use_container_width=True):
-        st.session_state.active_tab = "CHAT"
-        st.rerun()
-    if st.button("🧠 MEMORY", use_container_width=True):
-        st.session_state.active_tab = "MEMORY"
-        st.rerun()
 
-    st.divider()
-    api_key = default_api_key
-    if not default_api_key:
-        api_key = st.text_input("Groq API Key", type="password", placeholder="gsk_...")
+def list_playground_files() -> list[Path]:
+    return sorted(p for p in PLAYGROUND_DIR.rglob("*") if p.is_file())
 
-    st.write("### 📁 PlayGround Files")
-    pg_files = sorted(p for p in PLAYGROUND_DIR.rglob("*") if p.is_file())
-    if not pg_files:
-        st.caption("No files created yet.")
-    else:
-        for fpath in pg_files[:20]:
-            st.caption(f"• `{fpath.relative_to(PLAYGROUND_DIR)}`")
 
-        zip_buf = io.BytesIO()
-        with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
-            for fpath in pg_files:
-                zf.write(fpath, arcname=str(fpath.relative_to(PLAYGROUND_DIR)))
-        st.download_button(
-            "⬇️ Download PlayGround (.zip)",
-            data=zip_buf.getvalue(),
-            file_name="ADA008_PlayGround.zip",
-            mime="application/zip",
-            use_container_width=True,
-        )
+def client_download_link(fpath: Path) -> str:
+    """Pure browser-side base64 download link — never calls Streamlit /media/ server."""
+    raw = fpath.read_bytes()
+    b64 = base64.b64encode(raw).decode("ascii")
+    safe_name = html.escape(fpath.name, quote=True)
+    return (
+        f'<a class="ada-dl-btn" href="data:application/octet-stream;base64,{b64}" '
+        f'download="{safe_name}">⬇️ Download {safe_name}</a>'
+    )
 
-st.divider()
+
+def render_file_card(fpath: Path):
+    rel = str(fpath.relative_to(PLAYGROUND_DIR))
+    lang = EXT_TO_LANG.get(fpath.suffix.lower(), "text")
+    try:
+        content = fpath.read_text(encoding="utf-8", errors="replace")
+    except Exception as e:
+        st.error(f"Could not read `{rel}`: {e}")
+        return
+    st.markdown(f"#### 📄 `{rel}`")
+    st.markdown(client_download_link(fpath), unsafe_allow_html=True)
+    st.code(content, language=lang)
 
 
 def render_markdown_with_mermaid(content: str):
-    """Intercepts and renders mermaid blocks dynamically."""
     if "```mermaid" in content:
         parts = content.split("```mermaid")
         st.markdown(parts[0])
@@ -118,10 +129,71 @@ def render_markdown_with_mermaid(content: str):
         st.markdown(content)
 
 
+# Top Header
+col_title, col_gear = st.columns([0.85, 0.15])
+with col_title:
+    st.title("AGENT 008")
+with col_gear:
+    if st.button("⚙️ SETTINGS"):
+        st.session_state.active_tab = "MEMORY"
+        st.rerun()
+
+# Sidebar navigation + live file list
+with st.sidebar:
+    st.write("### ⚙️ Navigation")
+    if st.button("💬 CHAT", use_container_width=True):
+        st.session_state.active_tab = "CHAT"
+        st.rerun()
+    if st.button("📁 FILES", use_container_width=True):
+        st.session_state.active_tab = "FILES"
+        st.rerun()
+    if st.button("🧠 MEMORY", use_container_width=True):
+        st.session_state.active_tab = "MEMORY"
+        st.rerun()
+
+    st.divider()
+    api_key = default_api_key
+    if not default_api_key:
+        api_key = st.text_input("Groq API Key", type="password", placeholder="gsk_...")
+
+    st.write("### 📁 PlayGround Files")
+    sidebar_files_placeholder = st.empty()
+
+
+def refresh_sidebar_files():
+    pg_files = list_playground_files()
+    with sidebar_files_placeholder.container():
+        if not pg_files:
+            st.caption("No files created yet.")
+        else:
+            for idx, fpath in enumerate(pg_files[:25]):
+                rel = str(fpath.relative_to(PLAYGROUND_DIR))
+                if st.button(f"📄 {rel}", key=f"open_file_{idx}", use_container_width=True):
+                    st.session_state.selected_file = rel
+                    st.session_state.active_tab = "FILES"
+                    st.rerun()
+
+
+refresh_sidebar_files()
+st.divider()
+
 if st.session_state.active_tab == "CHAT":
     for message in st.session_state.messages:
         with st.chat_message(message["role"]):
             render_markdown_with_mermaid(message["content"])
+
+    # Always show live PlayGround files right in Chat (auto-expanded when files exist)
+    files_container = st.empty()
+
+    def render_chat_files():
+        cur_files = list_playground_files()
+        with files_container.container():
+            if cur_files:
+                with st.expander(f"📁 PlayGround Files ({len(cur_files)}) — Click to View or Download", expanded=True):
+                    for fpath in cur_files:
+                        render_file_card(fpath)
+
+    render_chat_files()
 
     # Human-in-the-Loop Deletion Intercept
     if st.session_state.pending_delete_path:
@@ -178,7 +250,6 @@ if st.session_state.active_tab == "CHAT":
 
                 render_markdown_with_mermaid(formatted_response)
 
-                # Non-blocking background memory extraction so UI replies immediately
                 if api_key:
                     threading.Thread(
                         target=save_memory,
@@ -187,9 +258,19 @@ if st.session_state.active_tab == "CHAT":
                     ).start()
 
         st.session_state.messages.append({"role": "assistant", "content": formatted_response})
+        st.rerun()
 
-        if st.session_state.pending_delete_path:
-            st.rerun()
+elif st.session_state.active_tab == "FILES":
+    st.subheader("📁 PlayGround File Viewer")
+    pg_files = list_playground_files()
+    if not pg_files:
+        st.info("No files in your PlayGround yet. Ask AGENT 008 in Chat to create one.")
+    else:
+        rel_names = [str(p.relative_to(PLAYGROUND_DIR)) for p in pg_files]
+        default_idx = rel_names.index(st.session_state.selected_file) if st.session_state.selected_file in rel_names else 0
+        chosen = st.selectbox("Select a file to view:", rel_names, index=default_idx)
+        st.session_state.selected_file = chosen
+        render_file_card(PLAYGROUND_DIR / chosen)
 
 elif st.session_state.active_tab == "MEMORY":
     st.subheader("🧠 Stored Agent Memories")
