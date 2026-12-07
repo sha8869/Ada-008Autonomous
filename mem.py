@@ -18,7 +18,7 @@ def _get_collection(session_id: str):
 
 def _get_extractor_llm(api_key: str):
     return ChatOpenAI(
-        model=os.getenv("ADA_MEM_MODEL", "llama-3.1-8b-instant"),
+        model=os.getenv("ADA_MEM_MODEL", "qwen/qwen3.8-27b"),
         api_key=api_key,
         base_url=GROQ_BASE_URL,
         temperature=0,
