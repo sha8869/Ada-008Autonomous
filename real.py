@@ -53,7 +53,7 @@ def ask_agent(user_query: str, chat_history: list, session_id: str, api_key: str
     try:
         tools = make_tools(session_id)
         llm = ChatOpenAI(
-            model=os.getenv("ADA_AGENT_MODEL", "llama-3.3-70b-versatile"),
+            model=os.getenv("ADA_AGENT_MODEL", "qwen/qwen3.8-27b"),
             api_key=api_key,
             base_url=GROQ_BASE_URL,
             temperature=0,
